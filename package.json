@@ -1,11 +1,11 @@
 {
   "name": "authical",
-  "version": "0.0.4",
-  "description": "OAuth client for apps that sign in through a Better Auth OAuth provider: the device grant for desktop apps and CLIs, and access token verification for resource servers",
+  "version": "0.0.5",
+  "description": "OAuth client for apps that sign in through a Better Auth OAuth provider: the device grant, a login keeper and DPoP for desktop apps and CLIs, and access token verification for resource servers",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/okisdev/authical.git"
+    "url": "git+https://github.com/assistant-ui/authical.git"
   },
   "type": "module",
   "sideEffects": false,
@@ -21,15 +21,27 @@
       "types": "./dist/device.d.ts",
       "default": "./dist/device.js"
     },
+    "./keeper": {
+      "types": "./dist/keeper.d.ts",
+      "default": "./dist/keeper.js"
+    },
+    "./dpop": {
+      "types": "./dist/dpop.d.ts",
+      "default": "./dist/dpop.js"
+    },
     "./verify": {
       "types": "./dist/verify.d.ts",
       "default": "./dist/verify.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "scripts": {
     "build": "tsdown",
-    "prepublishOnly": "pnpm build",
-    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "prepublishOnly": "pnpm build && pnpm typecheck && pnpm test",
+    "test": "node --experimental-strip-types --test --test-timeout=20000 test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

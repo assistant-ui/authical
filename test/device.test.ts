@@ -109,41 +109,30 @@ test("start asks for a device code with the client, the scope and the resource",
   });
 });
 
-test("start sends the device name trimmed, on the retry without the resource too, and leaves out a blank one", async () => {
+test("start sends the device name trimmed, and leaves out a blank one", async () => {
   const named = createLogin({ deviceName: "  Work laptop " });
-  named.responses.push({
-    status: 400,
-    body: { error: "invalid_target", error_description: "unknown resource" },
-  });
   named.responses.push({ body: CODE_RESPONSE });
-
   await named.login.start();
-
   assert.equal(named.requests[0]?.body.device_name, "Work laptop");
-  assert.equal(named.requests[1]?.body.device_name, "Work laptop");
-  assert.equal("resource" in named.requests[1]!.body, false);
 
   const blank = createLogin({ deviceName: "   " });
   blank.responses.push({ body: CODE_RESPONSE });
-
   await blank.login.start();
-
   assert.equal("device_name" in blank.requests[0]!.body, false);
 });
 
-test("start asks again without the resource when the provider refuses it", async () => {
+test("start rejects when the provider refuses the resource, and asks once", async () => {
   const { login, requests, responses } = createLogin();
   responses.push({
     status: 400,
     body: { error: "invalid_target", error_description: "unknown resource" },
   });
-  responses.push({ body: CODE_RESPONSE });
-
-  const started = await login.start();
-
-  assert.equal(requests.length, 2);
-  assert.equal("resource" in requests[1]!.body, false);
-  assert.equal(started.resource, null);
+  await assert.rejects(
+    login.start(),
+    (error: unknown) =>
+      error instanceof OAuthTokenError && error.code === "invalid_target",
+  );
+  assert.equal(requests.length, 1);
 });
 
 test("start surfaces a refusal that is not about the resource", async () => {
@@ -390,5 +379,44 @@ test("revoke asks nothing without a refresh token and rejects a refusal", async 
     login.revoke(credentials()),
     (error: unknown) =>
       error instanceof OAuthTokenError && error.code === "invalid_client",
+  );
+});
+
+test("a refresh left behind by a cancelled request does not hold up the next for good", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = createProviderStub();
+  let calls = 0;
+  const login = createDeviceLogin({
+    issuer: "https://accounts.test",
+    clientId: "test-client",
+    now: harness.now,
+    fetch: (input, init) =>
+      ++calls === 1
+        ? new Promise<Response>(() => {})
+        : harness.fetch(input, init),
+  });
+  harness.responses.push({
+    body: { access_token: "at_1", refresh_token: "rt_1", expires_in: 3600 },
+  });
+  void login.refresh(credentials());
+  const second = login.refresh(credentials());
+  const third = login.refresh(credentials());
+  t.mock.timers.tick(22_000);
+  assert.equal((await second).tokens.accessToken, "at_1");
+  assert.equal(await third, await second);
+  assert.equal(calls, 2);
+});
+
+test("a device code without its lifetime is refused, and the plain page stands in for the complete one", async () => {
+  const { login, responses } = createLogin();
+  const { expires_in: _, ...endless } = CODE_RESPONSE;
+  responses.push({ body: endless });
+  await assert.rejects(login.start(), /without expires_in/);
+
+  const { verification_uri_complete: __, ...plain } = CODE_RESPONSE;
+  responses.push({ body: plain });
+  assert.equal(
+    (await login.start()).verificationUriComplete,
+    CODE_RESPONSE.verification_uri,
   );
 });

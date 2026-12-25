@@ -1,5 +1,28 @@
 # authical
 
+## 0.0.5
+
+### added
+
+- `authical/keeper`: `createLoginKeeper({ store, login })` keeps one stored login alive for everything that shares it. `fresh` refreshes and stores it when due, one refresh at a time, `save` replaces it, and `signOut` forgets and revokes it. a refresh never undoes a sign-out or overwrites a login saved meanwhile, a sign-out and the refresh it overtakes revoke one token once (Better Auth ends every login the person has with the client when a spent token is revoked), and an outage or a failed write keeps the login.
+- `authical/dpop`: `generateDpopKey`, `dpopKeyFromJwk`, `dpopProof` and `withDpop` bind a login's tokens to a P-256 key (RFC 9449). `withDpop` wraps the `fetch` of a device login or token request and rejects tokens the provider did not bind.
+- `createTokenVerifier` gains `verifyRequest`, which checks a request's bearer token or its DPoP token and proof, `verifyUnproven` for a gate that leaves the proof to a later check, and `dpopReplay` for a replay store shared between instances. `dpopProofKey` and `createMemoryReplayStore` are exported for a token endpoint.
+- `authical/testing`: `createLocalIssuer`, a provider for tests with real signatures, rotation and DPoP binding.
+- `isFresh` on the device login says whether the access token has time left.
+
+### changed
+
+- a `resource` the provider refuses now fails with `invalid_target`. `start` and `requestToken` used to ask again without it, which brought back a token for another audience. pass `audience: false` to a device login, or `audience: null` to `requestToken`, for opaque tokens.
+- `verify` answers null for a token bound to a key (`cnf`), which is only good with a proof. use `verifyRequest`.
+
+### fixed
+
+- no request to the provider follows a redirect. a 307 from the token endpoint used to send the refresh token and `client_secret` on to wherever it pointed. a redirect now rejects with a `ProviderError`, so `issuer` has to be the origin that serves the provider.
+- a successful token response without a usable `access_token` rejects instead of replacing the stored login with it, and so do a device code and a profile without their required fields. a device code without `expires_in` used to be polled forever.
+- an `OAuthTokenError` no longer carries the raw response body when there is no `error_description`, because the body can echo the request. its message now starts with `The provider refused the request`, and a refused profile request rejects with one too.
+- `refresh` waits only so long for a refresh another call started, then starts its own. on Cloudflare Workers a cancelled request left every later refresh of that token waiting for good.
+- `isAccessDenied` no longer reads a token response without an OAuth error as the end of a login, so a firewall's or captive portal's 403 page signs nobody out. a value that is not shaped like an OAuth error code, such as `Forbidden`, is not one. `invalid_target`, `invalid_dpop_proof` and `use_dpop_nonce` keep the login too, because they refuse the request rather than the grant.
+
 ## 0.0.4
 
 ### fixed

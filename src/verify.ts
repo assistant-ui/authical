@@ -1,4 +1,10 @@
+import { decodeSegment, fromBase64Url } from "./encoding.ts";
 import { ProviderError } from "./errors.ts";
+import {
+  createMemoryReplayStore,
+  dpopProofKey,
+  type DpopReplayStore,
+} from "./proof.ts";
 import {
   apiBase,
   providerFetch,
@@ -6,6 +12,11 @@ import {
 } from "./provider.ts";
 
 export { ProviderError } from "./errors.ts";
+export {
+  createMemoryReplayStore,
+  dpopProofKey,
+  type DpopReplayStore,
+} from "./proof.ts";
 
 export type TokenClaims = {
   iss: string;
@@ -20,6 +31,8 @@ export type TokenClaims = {
   name?: string;
   picture?: string;
   sid?: string;
+  /** The key the token is bound to; `jkt` is a DPoP key's thumbprint. */
+  cnf?: { jkt?: string };
 } & Record<string, unknown>;
 
 export type TokenVerifierConfig = {
@@ -35,6 +48,12 @@ export type TokenVerifierConfig = {
   type?: string;
   /** Tolerance on `exp` and `nbf`; thirty seconds by default. */
   clockSkewMs?: number;
+  /**
+   * Where `verifyRequest` remembers the DPoP proofs it has seen; this
+   * process's memory by default. A server running as several instances shares
+   * one to stop a proof replayed at another instance within its minute.
+   */
+  dpopReplay?: DpopReplayStore;
   requestTimeoutMs?: number;
   fetch?: typeof fetch;
   now?: () => number;
@@ -54,33 +73,8 @@ const DEFAULT_KEYS_MAX_AGE_MS = 10 * 60 * 1000;
 const DEFAULT_KEYS_RETRY_MS = 30 * 1000;
 const DEFAULT_CLOCK_SKEW_MS = 30 * 1000;
 
-function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
-  const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
 function normalizeType(type: string): string {
   return type.toLowerCase().replace(/^application\//, "");
-}
-
-function decodeSegment(segment: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(
-      new TextDecoder().decode(fromBase64Url(segment)),
-    );
-    return typeof parsed === "object" &&
-      parsed !== null &&
-      !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -132,6 +126,10 @@ async function importKeys(jwks: unknown): Promise<Map<string, CryptoKey>> {
  * which is how a rotation shows up. A failed read is not repeated for
  * `keysRetryMs`, so an outage costs one bounded request per interval rather
  * than one per token.
+ *
+ * A token bound to a key (`cnf`, RFC 7800) stands for its caller only with a
+ * proof from that key: `verifyRequest` checks the DPoP proof on the request,
+ * and `verify`, which takes the token alone, refuses it.
  */
 export function createTokenVerifier(config: TokenVerifierConfig) {
   const now = config.now ?? Date.now;
@@ -148,6 +146,7 @@ export function createTokenVerifier(config: TokenVerifierConfig) {
     fetch: config.fetch,
     timeoutMs: config.requestTimeoutMs,
   };
+  const replay = config.dpopReplay ?? createMemoryReplayStore(undefined, now);
   let cached: KeySet | null = null;
 
   /**
@@ -212,72 +211,123 @@ export function createTokenVerifier(config: TokenVerifierConfig) {
     return key ? [key] : [];
   }
 
+  async function verifyUnproven(
+    token: string,
+    options: { scopes?: string[] } = {},
+  ): Promise<TokenClaims | null> {
+    const segments = token.split(".");
+    if (segments.length !== 3) return null;
+    const header = decodeSegment(segments[0]!);
+    const payload = decodeSegment(segments[1]!);
+    if (!header || !payload || header.alg !== "EdDSA") return null;
+    if (
+      expectedType &&
+      (typeof header.typ !== "string" ||
+        normalizeType(header.typ) !== expectedType)
+    ) {
+      return null;
+    }
+    let signature: Uint8Array<ArrayBuffer>;
+    try {
+      signature = fromBase64Url(segments[2]!);
+    } catch {
+      return null;
+    }
+    const signed = new TextEncoder().encode(`${segments[0]}.${segments[1]}`);
+    let valid = false;
+    for (const key of await candidates(
+      typeof header.kid === "string" ? header.kid : null,
+    )) {
+      if (await crypto.subtle.verify("Ed25519", key, signature, signed)) {
+        valid = true;
+        break;
+      }
+    }
+    if (!valid) return null;
+    if (payload.iss !== issuer) return null;
+    const aud = Array.isArray(payload.aud)
+      ? payload.aud
+      : typeof payload.aud === "string"
+        ? [payload.aud]
+        : [];
+    if (
+      !aud.some((value) => typeof value === "string" && audiences.has(value))
+    ) {
+      return null;
+    }
+    const seconds = now() / 1000;
+    const skew = clockSkewMs / 1000;
+    if (typeof payload.exp !== "number" || payload.exp + skew <= seconds) {
+      return null;
+    }
+    if (typeof payload.nbf === "number" && payload.nbf - skew > seconds) {
+      return null;
+    }
+    if (typeof payload.sub !== "string" || payload.sub === "") return null;
+    if (options.scopes?.length) {
+      const granted = new Set(
+        typeof payload.scope === "string" ? payload.scope.split(" ") : [],
+      );
+      if (!options.scopes.every((scope) => granted.has(scope))) return null;
+    }
+    return payload as TokenClaims;
+  }
+
+  async function verify(
+    token: string,
+    options: { scopes?: string[] } = {},
+  ): Promise<TokenClaims | null> {
+    const claims = await verifyUnproven(token, options);
+    return claims?.cnf === undefined ? claims : null;
+  }
+
   return {
     /**
      * The claims of a token the provider issued, or null. `scopes` names the
      * scopes the endpoint needs; a token missing any of them is null as well.
      */
-    async verify(
-      token: string,
-      options: { scopes?: string[] } = {},
+    verify,
+
+    /**
+     * The claims of the token in a request's `Authorization` header, or null.
+     * A token bound to a DPoP key counts only as `Authorization: DPoP` with a
+     * proof from that key for this very request, seen for the first time; any
+     * other counts only as `Bearer`. `url` is the URL the client called, for
+     * a server that sees a rewritten one behind a proxy.
+     */
+    async verifyRequest(
+      request: Request,
+      options: { scopes?: string[]; url?: string } = {},
     ): Promise<TokenClaims | null> {
-      const segments = token.split(".");
-      if (segments.length !== 3) return null;
-      const header = decodeSegment(segments[0]!);
-      const payload = decodeSegment(segments[1]!);
-      if (!header || !payload || header.alg !== "EdDSA") return null;
-      if (
-        expectedType &&
-        (typeof header.typ !== "string" ||
-          normalizeType(header.typ) !== expectedType)
-      ) {
-        return null;
+      const match = /^(Bearer|DPoP)\s+(\S+)$/i.exec(
+        request.headers.get("authorization") ?? "",
+      );
+      if (!match) return null;
+      const accessToken = match[2]!;
+      if (match[1]!.toLowerCase() === "bearer") {
+        return verify(accessToken, options);
       }
-      let signature: Uint8Array<ArrayBuffer>;
-      try {
-        signature = fromBase64Url(segments[2]!);
-      } catch {
-        return null;
-      }
-      const signed = new TextEncoder().encode(`${segments[0]}.${segments[1]}`);
-      let valid = false;
-      for (const key of await candidates(
-        typeof header.kid === "string" ? header.kid : null,
-      )) {
-        if (await crypto.subtle.verify("Ed25519", key, signature, signed)) {
-          valid = true;
-          break;
-        }
-      }
-      if (!valid) return null;
-      if (payload.iss !== issuer) return null;
-      const aud = Array.isArray(payload.aud)
-        ? payload.aud
-        : typeof payload.aud === "string"
-          ? [payload.aud]
-          : [];
-      if (
-        !aud.some((value) => typeof value === "string" && audiences.has(value))
-      ) {
-        return null;
-      }
-      const seconds = now() / 1000;
-      const skew = clockSkewMs / 1000;
-      if (typeof payload.exp !== "number" || payload.exp + skew <= seconds) {
-        return null;
-      }
-      if (typeof payload.nbf === "number" && payload.nbf - skew > seconds) {
-        return null;
-      }
-      if (typeof payload.sub !== "string" || payload.sub === "") return null;
-      if (options.scopes?.length) {
-        const granted = new Set(
-          typeof payload.scope === "string" ? payload.scope.split(" ") : [],
-        );
-        if (!options.scopes.every((scope) => granted.has(scope))) return null;
-      }
-      return payload as TokenClaims;
+      const claims = await verifyUnproven(accessToken, options);
+      const jkt = claims?.cnf?.jkt;
+      const proof = request.headers.get("dpop");
+      if (typeof jkt !== "string" || !proof) return null;
+      const key = await dpopProofKey({
+        proof,
+        method: request.method,
+        url: options.url ?? request.url,
+        accessToken,
+        jkt,
+        now: now(),
+        replay,
+      });
+      return key ? claims : null;
     },
+
+    /**
+     * `verify` that also answers a bound token without its proof, for a gate
+     * in front of a handler that spends the proof with `verifyRequest`.
+     */
+    verifyUnproven,
   };
 }
 
