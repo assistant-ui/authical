@@ -1,4 +1,9 @@
-import { isAccessDenied, OAuthTokenError, ProviderError } from "./errors.ts";
+import {
+  isAccessDenied,
+  OAuthTokenError,
+  ProviderError,
+  UNKNOWN_ERROR,
+} from "./errors.ts";
 import { providerFetch, type ProviderFetchOptions } from "./provider.ts";
 import type { TokenResponse, TokenSet, User } from "./types.ts";
 
@@ -9,53 +14,66 @@ export type TokenClientOptions = ProviderFetchOptions & {
   audience: string | null;
 };
 
+/**
+ * The JSON object of a successful response whose `required` members are
+ * non-empty strings. The error names what is missing and never quotes the
+ * body, which can hold tokens.
+ */
+export async function readObject<T>(
+  response: Response,
+  required: (keyof T & string)[],
+): Promise<T> {
+  const body: unknown = await response.json().catch((error: unknown) => {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  });
+  const members = (
+    typeof body === "object" && body !== null ? body : {}
+  ) as Record<string, unknown>;
+  for (const name of required) {
+    if (typeof members[name] !== "string" || members[name] === "") {
+      throw new ProviderError(
+        `The provider answered ${response.status} without ${name}`,
+        response.status,
+      );
+    }
+  }
+  return members as T;
+}
+
+/** The OAuth error of a refusal. A body that is not one stays out of the error, because it can echo the request. */
 export async function tokenErrorFrom(
   response: Response,
 ): Promise<OAuthTokenError> {
-  const text = await response.text().catch(() => "");
-  let code = "unknown_error";
-  let description = text;
+  let code = UNKNOWN_ERROR;
+  let description = "";
   try {
-    const parsed = JSON.parse(text) as {
-      error?: string;
-      error_description?: string;
-    };
-    code = parsed.error ?? code;
-    description = parsed.error_description ?? description;
+    const parsed = (await response.json()) as {
+      error?: unknown;
+      error_description?: unknown;
+    } | null;
+    if (typeof parsed?.error === "string") code = parsed.error;
+    if (typeof parsed?.error_description === "string") {
+      description = parsed.error_description;
+    }
   } catch {}
   return new OAuthTokenError(response.status, code, description);
-}
-
-/** Whether the provider refused the `resource` itself rather than the grant. */
-export function refusesResource(error: OAuthTokenError): boolean {
-  return (
-    error.code === "invalid_target" ||
-    (error.code === "invalid_request" && /resource/i.test(error.description))
-  );
 }
 
 /**
  * Posts a grant to the token endpoint, with `client_secret` when the client
  * has one (client_secret_post) and `resource` when it names an audience.
- * Rejects with `OAuthTokenError` for an OAuth error response.
+ * Rejects with `OAuthTokenError` for an OAuth error response, `invalid_target`
+ * when the provider refuses the resource.
  */
-export function requestToken(
+export async function requestToken(
   options: TokenClientOptions,
   params: Record<string, string>,
   deadline?: number,
 ): Promise<TokenResponse> {
-  return postToken(options, params, deadline, true);
-}
-
-async function postToken(
-  options: TokenClientOptions,
-  params: Record<string, string>,
-  deadline: number | undefined,
-  withAudience: boolean,
-): Promise<TokenResponse> {
   const body = new URLSearchParams({ client_id: options.clientId, ...params });
   if (options.clientSecret) body.set("client_secret", options.clientSecret);
-  if (options.audience && withAudience) body.set("resource", options.audience);
+  if (options.audience) body.set("resource", options.audience);
   const response = await providerFetch(
     options,
     "/api/auth/oauth2/token",
@@ -66,15 +84,15 @@ async function postToken(
     },
     deadline,
   );
-  if (!response.ok) {
-    const error = await tokenErrorFrom(response);
-    // A provider that does not accept the audience still issues opaque tokens.
-    if (withAudience && options.audience && refusesResource(error)) {
-      return postToken(options, params, deadline, false);
-    }
-    throw error;
+  if (!response.ok) throw await tokenErrorFrom(response);
+  const tokens = await readObject<TokenResponse>(response, ["access_token"]);
+  if (!/^[A-Za-z0-9._~+/-]+=*$/.test(tokens.access_token)) {
+    throw new ProviderError(
+      "The provider answered an access token that no request can carry",
+      response.status,
+    );
   }
-  return (await response.json()) as TokenResponse;
+  return tokens;
 }
 
 /**
@@ -122,12 +140,12 @@ export async function fetchUserInfo(
       response.status,
     );
   }
-  const data = (await response.json()) as {
+  const data = await readObject<{
     sub: string;
     email?: string;
     name?: string;
     picture?: string;
-  };
+  }>(response, ["sub"]);
   return {
     id: data.sub,
     email: data.email ?? "",

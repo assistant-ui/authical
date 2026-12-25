@@ -1,13 +1,16 @@
 import { OAuthTokenError } from "./errors.ts";
+import { createSingleFlight } from "./flight.ts";
 import {
   apiBase,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   providerFetch,
   type ProviderFetchOptions,
 } from "./provider.ts";
 import {
   fetchUserInfo,
+  readObject,
+  REFRESH_REFUSAL_RETRY_MS,
   refreshTokens,
-  refusesResource,
   requestToken,
   tokenErrorFrom,
   tokensFromResponse,
@@ -57,7 +60,7 @@ export type DeviceAuthorization = {
   verificationUriComplete: string;
   expiresAt: number;
   intervalMs: number;
-  /** The resource the approval binds; null when the provider refused it. */
+  /** The resource the approval binds; null for opaque tokens. */
   resource: string | null;
 };
 
@@ -114,13 +117,16 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
     clientId: config.clientId,
     audience: resource,
   });
-  const refreshing = new Map<string, Promise<DeviceCredentials>>();
+  // A little longer than a refresh takes at most: two requests and the pause between them.
+  const shareRefresh = createSingleFlight<DeviceCredentials>(
+    2 * (config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS) +
+      REFRESH_REFUSAL_RETRY_MS +
+      1000,
+  );
 
-  async function requestCode(
-    resource: string | null,
-  ): Promise<DeviceAuthorization> {
+  async function requestCode(): Promise<DeviceAuthorization> {
     const body = new URLSearchParams({ client_id: config.clientId, scope });
-    if (resource) body.set("resource", resource);
+    if (audience) body.set("resource", audience);
     if (deviceName) body.set("device_name", deviceName);
     const response = await providerFetch(
       fetchOptions,
@@ -131,19 +137,15 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
         body,
       },
     );
-    if (!response.ok) {
-      const error = await tokenErrorFrom(response);
-      if (resource && refusesResource(error)) return requestCode(null);
-      throw error;
-    }
-    const data = (await response.json()) as {
+    if (!response.ok) throw await tokenErrorFrom(response);
+    const data = await readObject<{
       device_code: string;
       user_code: string;
       verification_uri: string;
       verification_uri_complete: string;
       expires_in: number;
       interval?: number;
-    };
+    }>(response, ["device_code", "user_code", "verification_uri"]);
     return {
       deviceCode: data.device_code,
       userCode: data.user_code,
@@ -151,8 +153,14 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
       verificationUriComplete: data.verification_uri_complete,
       expiresAt: now() + data.expires_in * 1000,
       intervalMs: (data.interval ?? 5) * 1000,
-      resource,
+      resource: audience,
     };
+  }
+
+  function isFresh(credentials: DeviceCredentials): boolean {
+    return (
+      credentials.tokens.accessTokenExpiresAt - refreshBeforeExpiryMs > now()
+    );
   }
 
   async function credentialsFrom(
@@ -171,9 +179,7 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
 
   return {
     /** Asks the provider for a device code and the user code to show. */
-    start(): Promise<DeviceAuthorization> {
-      return requestCode(audience);
-    },
+    start: requestCode,
 
     /**
      * Polls until the person approves, at the interval the provider asked for
@@ -235,29 +241,24 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
           "The credentials carry no refresh token",
         );
       }
-      let pending = refreshing.get(refreshToken);
-      if (!pending) {
-        pending = refreshTokens(tokenOptions(audience), refreshToken, (ms) =>
-          sleep(ms),
-        )
-          .then((response) => credentialsFrom(response, credentials))
-          .finally(() => refreshing.delete(refreshToken));
-        refreshing.set(refreshToken, pending);
-      }
-      return pending;
+      return shareRefresh(refreshToken, async () =>
+        credentialsFrom(
+          await refreshTokens(tokenOptions(audience), refreshToken, (ms) =>
+            sleep(ms),
+          ),
+          credentials,
+        ),
+      );
     },
+
+    /** Whether the access token has more than `refreshBeforeExpiryMs` left. */
+    isFresh,
 
     /** The credentials as they are while the access token has time left, refreshed otherwise. */
     async ensureFresh(
       credentials: DeviceCredentials,
     ): Promise<DeviceCredentials> {
-      if (
-        credentials.tokens.accessTokenExpiresAt - refreshBeforeExpiryMs >
-        now()
-      ) {
-        return credentials;
-      }
-      return this.refresh(credentials);
+      return isFresh(credentials) ? credentials : this.refresh(credentials);
     },
 
     /**

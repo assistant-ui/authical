@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isAccessDenied,
+  OAuthTokenError,
   ProviderError,
   REFRESH_REFUSAL_RETRY_MS,
   refreshTokens,
@@ -8,25 +10,31 @@ import {
 } from "../src/index.ts";
 import { createProviderStub } from "./helpers.ts";
 
-test("a token request asks again without the resource when the provider refuses it", async () => {
+test("a refused resource is not asked for again without it, and does not end the login", async () => {
   const stub = createProviderStub();
   stub.responses.push({
     status: 400,
     body: { error: "invalid_target", error_description: "unknown resource" },
   });
-  stub.responses.push({ body: { access_token: "at_1", expires_in: 3600 } });
 
-  const response = await requestToken(
-    {
-      issuer: "https://accounts.test",
-      clientId: "test-client",
-      clientSecret: "secret",
-      audience: "https://api.test",
-      fetch: stub.fetch,
-    },
-    { grant_type: "refresh_token", refresh_token: "rt_0" },
+  await assert.rejects(
+    refreshTokens(
+      {
+        issuer: "https://accounts.test",
+        clientId: "test-client",
+        clientSecret: "secret",
+        audience: "https://api.test",
+        fetch: stub.fetch,
+      },
+      "rt_0",
+    ),
+    (error: unknown) =>
+      error instanceof OAuthTokenError &&
+      error.code === "invalid_target" &&
+      !isAccessDenied(error),
   );
 
+  assert.equal(stub.requests.length, 1);
   assert.equal(
     stub.requests[0]?.url,
     "https://accounts.test/api/auth/oauth2/token",
@@ -38,8 +46,37 @@ test("a token request asks again without the resource when the provider refuses 
     client_secret: "secret",
     resource: "https://api.test",
   });
-  assert.equal("resource" in stub.requests[1]!.body, false);
-  assert.equal(response.access_token, "at_1");
+});
+
+test("a 4xx ends the login only when it carries an OAuth error about the grant", async () => {
+  const answer = (body: string, status = 403) =>
+    requestToken(
+      {
+        issuer: "https://accounts.test",
+        clientId: "test-client",
+        audience: null,
+        fetch: async () => new Response(body, { status }),
+      },
+      { grant_type: "refresh_token", refresh_token: "rt_0" },
+    ).then(
+      () => assert.fail("the request succeeded"),
+      (error: unknown) => isAccessDenied(error),
+    );
+
+  for (const body of [
+    "<html>blocked</html>",
+    "",
+    "null",
+    "[]",
+    JSON.stringify({ error: { code: 403 } }),
+    JSON.stringify({ message: "forbidden" }),
+    JSON.stringify({ error: "invalid_dpop_proof" }),
+  ]) {
+    assert.equal(await answer(body), false, body);
+  }
+  assert.equal(await answer(JSON.stringify({ error: "invalid_grant" }), 400), true);
+  assert.equal(await answer(JSON.stringify({ error: "invalid_client" }), 401), true);
+  assert.equal(isAccessDenied(new ProviderError("userinfo", 401)), true);
 });
 
 test("a token request past its deadline fails without asking", async () => {
@@ -96,4 +133,70 @@ test("refreshTokens tries once more after a refusal, and only a refusal", async 
   );
   await assert.rejects(refreshTokens(options, "rt_0", sleep), /slow_down/);
   assert.equal(requests.length, 5);
+});
+
+test("a redirect is refused before the credentials reach another host, and keeps the login", async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    const asked: string[] = [];
+    await assert.rejects(
+      requestToken(
+        {
+          issuer: "https://accounts.test",
+          clientId: "test-client",
+          clientSecret: "secret",
+          audience: null,
+          fetch: async (input, init) => {
+            asked.push(`${input} ${init?.redirect}`);
+            return new Response(null, {
+              status,
+              headers: { location: "https://elsewhere.test/" },
+            });
+          },
+        },
+        { grant_type: "refresh_token", refresh_token: "rt_0" },
+      ),
+      (error: unknown) =>
+        error instanceof ProviderError &&
+        error.status === status &&
+        !isAccessDenied(error),
+    );
+    assert.deepEqual(asked, [
+      "https://accounts.test/api/auth/oauth2/token manual",
+    ]);
+  }
+});
+
+test("a success without a usable token rejects, and no error quotes a body", async () => {
+  const answer = (body: string, status = 200) =>
+    requestToken(
+      {
+        issuer: "https://accounts.test",
+        clientId: "test-client",
+        audience: null,
+        fetch: async () => new Response(body, { status }),
+      },
+      { grant_type: "refresh_token", refresh_token: "rt_0" },
+    ).then(
+      () => assert.fail(`accepted ${body}`),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError, String(error));
+        assert.equal(isAccessDenied(error), false);
+        assert.doesNotMatch(
+          `${error.message} ${JSON.stringify(error)}`,
+          /leaked/,
+        );
+      },
+    );
+  for (const body of [
+    "<html>leaked</html>",
+    "",
+    "null",
+    "{}",
+    JSON.stringify({ access_token: "", refresh_token: "leaked" }),
+    JSON.stringify({ access_token: 1 }),
+    JSON.stringify({ access_token: "leaked\r\nx: y" }),
+  ]) {
+    await answer(body);
+  }
+  await answer("client_secret=leaked", 403);
 });
