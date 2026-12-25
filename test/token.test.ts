@@ -77,6 +77,10 @@ test("a 4xx ends the login only when it carries an OAuth error about the grant",
     assert.equal(await answer(body), false, body);
   }
   assert.equal(await answer(JSON.stringify({ error: "invalid_grant" }), 400), true);
+  const invalidRequest = (error_description: string) =>
+    answer(JSON.stringify({ error: "invalid_request", error_description }), 400);
+  assert.equal(await invalidRequest("requested resource invalid"), false);
+  assert.equal(await invalidRequest("user not found"), true);
   assert.equal(await answer(JSON.stringify({ error: "invalid_client" }), 401), true);
   assert.equal(isAccessDenied(new ProviderError("userinfo", 401)), true);
 });

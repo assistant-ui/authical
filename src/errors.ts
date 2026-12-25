@@ -55,6 +55,11 @@ export function isAccessDenied(error: unknown): boolean {
     error.status >= 400 &&
     error.status < 500 &&
     !TRANSIENT_STATUSES.has(error.status) &&
-    !(error instanceof OAuthTokenError && REQUEST_ERRORS.has(error.code))
+    !(
+      error instanceof OAuthTokenError &&
+      (REQUEST_ERRORS.has(error.code) ||
+        (error.code === "invalid_request" &&
+          /resource/i.test(error.description)))
+    )
   );
 }

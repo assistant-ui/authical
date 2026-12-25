@@ -121,8 +121,12 @@ export function withDpop(
         .catch(() => null)) as { token_type?: unknown } | null;
       const type = body?.token_type;
       if (typeof type !== "string" || type.toLowerCase() !== "dpop") {
+        const answered =
+          typeof type === "string" && type.toLowerCase() === "bearer"
+            ? 'token_type "Bearer"'
+            : "another token_type";
         throw new ProviderError(
-          `The provider answered token_type ${JSON.stringify(type)} instead of "DPoP", so the tokens are not bound to the key. Check that it supports DPoP and that any server in between passes the \`DPoP\` header on.`,
+          `The provider answered ${answered} instead of "DPoP", so the tokens are not bound to the key. Check that it supports DPoP and that any server in between passes the \`DPoP\` header on.`,
           response.status,
         );
       }

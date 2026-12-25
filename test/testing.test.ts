@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sha256Base64Url } from "../src/encoding.ts";
-import { OAuthTokenError, requestToken } from "../src/index.ts";
+import { createDeviceLogin } from "../src/device.ts";
+import { fetchUserInfo, OAuthTokenError, requestToken } from "../src/index.ts";
 import { createLocalIssuer } from "../src/testing.ts";
 import { createTokenVerifier } from "../src/verify.ts";
 
@@ -64,4 +65,27 @@ test("a wrong code verifier is refused, and no resource means the provider's own
     fetch: issuer.fetch,
   }).verify((await redeem()).access_token);
   assert.equal(claims?.sub, "u");
+});
+
+test("userinfo takes only a live token this issuer signed, and a device code only its own client", async () => {
+  const issuer = await createLocalIssuer();
+  const profile = (token: string) => fetchUserInfo(issuer, token);
+  const token = await issuer.mintAccessToken({ sub: "u", clientId: "app" });
+  assert.equal((await profile(token)).id, "u");
+  const [head, body, signature] = token.split(".");
+  const broken = (signature![0] === "A" ? "B" : "A") + signature!.slice(1);
+  for (const bad of [
+    `${head}.${body}.${broken}`,
+    `${head}.${body}`,
+    await issuer.mintAccessToken({ sub: "u", clientId: "app" }, { expiresIn: -1 }),
+  ]) {
+    await assert.rejects(profile(bad), /invalid_token/);
+  }
+
+  const device = (clientId: string) =>
+    createDeviceLogin({ issuer: issuer.issuer, clientId, fetch: issuer.fetch, sleep: async () => {} });
+  const authorization = await device("app").start();
+  issuer.approveDevice({ sub: "u" });
+  await assert.rejects(device("other").wait(authorization), /invalid_grant/);
+  assert.equal((await device("app").wait(authorization)).user.id, "u");
 });

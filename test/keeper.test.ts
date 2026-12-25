@@ -438,3 +438,39 @@ test("a refresh or a write left behind by a cancelled request holds up later cal
   await stuck.save(next);
   assert.equal(stored()?.user.id, "two");
 });
+
+test("a refresh that answers after a sign-out stopped waiting revokes the token it brought back", async () => {
+  const { issuer, keeper, signIn, due, stored } = await setup();
+  await keeper().save(due(await signIn("u")));
+  const network = held(issuer.fetch);
+  const one = keeper(network.fetch, undefined, 20);
+  const refreshing = one.fresh();
+  await network.pending;
+  await one.signOut();
+  network.release();
+  assert.equal(await refreshing, null);
+  assert.equal(stored(), null);
+  const sent = issuer.requests.filter((r) => r.path.endsWith("/revoke"));
+  assert.equal(new Set(sent.map((r) => r.body.token)).size, 2);
+});
+
+test("a login another call just refreshed is kept whatever the keeper's own clock says", async () => {
+  const { issuer, signIn, due, store, stored } = await setup();
+  await store.write(due(await signIn("u")));
+  const config = {
+    store,
+    now: () => Date.now() + 3_600_000,
+    login: createDeviceLogin({
+      issuer: issuer.issuer,
+      clientId: "cli",
+      fetch: issuer.fetch,
+      sleep: async () => {},
+    }),
+  };
+  const results = await Promise.all([
+    createLoginKeeper<Stored>(config).fresh(),
+    createLoginKeeper<Stored>(config).fresh(),
+  ]);
+  assert.ok(stored());
+  assert.deepEqual(results, [stored(), stored()]);
+});

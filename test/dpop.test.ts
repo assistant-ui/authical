@@ -297,3 +297,14 @@ test("withDpop signs on the clock it is given", async () => {
   issuer.approveDevice({ sub: "u" });
   assert.equal((await login.wait(authorization)).user.id, "u");
 });
+
+test("withDpop never quotes a token_type it does not know", async () => {
+  const send = withDpop(
+    async () => Response.json({ token_type: { refresh_token: "leaked" } }),
+    await generateDpopKey(),
+  );
+  await assert.rejects(
+    send("https://provider.test/api/auth/oauth2/token", { method: "POST" }),
+    (error: Error) => /another token_type/.test(error.message) && !/leaked/.test(error.message),
+  );
+});

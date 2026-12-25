@@ -56,7 +56,7 @@ type Spending = {
 /**
  * Keeps one stored login alive for everything that shares it. Refreshes take
  * turns, so a refresh token is spent once however many processes find it due,
- * while signing in and out never wait for the provider. Whatever a request
+ * while saving a login and forgetting one never wait for the provider. Whatever a request
  * brings back is applied only while the login it was made for is still the
  * stored one: a sign-out is not undone, and a replacement login is neither
  * overwritten nor removed.
@@ -154,7 +154,9 @@ export function createLoginKeeper<
       const { held } = start;
       if (!held) return { login: null };
       if (start.record) return await spend(held, start.spent, start.record);
-      const lasts = held.tokens.accessTokenExpiresAt > now();
+      const lasts =
+        loginFor(held).isFresh(held) ||
+        held.tokens.accessTokenExpiresAt > now();
       return isUsable(held) && lasts ? { login: held } : await end(held);
     } finally {
       finish();
@@ -247,7 +249,8 @@ export function createLoginKeeper<
       const { stored, record } = left;
       const login = loginFor(stored);
       if (!record) return login.revoke(stored);
-      await within(record.done, waitMs);
+      // A refresh that answers later still finds its own token to revoke.
+      if (!(await within(record.done, waitMs))) return login.revoke(stored);
       if (record.refused) return;
       return revokeOnce(record, login, record.refreshed ?? stored);
     },

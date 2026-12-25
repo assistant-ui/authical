@@ -1,6 +1,7 @@
 import {
   decodeSegment,
   encodeSegment,
+  fromBase64Url,
   randomToken,
   sha256Base64Url,
   toBase64Url,
@@ -100,6 +101,31 @@ export async function createLocalIssuer(options: LocalIssuerOptions = {}) {
       new TextEncoder().encode(input),
     );
     return `${input}.${toBase64Url(new Uint8Array(signature))}`;
+  }
+
+  /** The claims of a token this issuer signed that has not expired, or null. */
+  async function claimsOf(
+    token: string,
+  ): Promise<{ sub: string; cnf?: { jkt?: string } } | null> {
+    const [header, payload, signature, ...rest] = token.split(".");
+    if (!header || !payload || !signature || rest.length > 0) return null;
+    const claims = decodeSegment(payload);
+    try {
+      const valid = await crypto.subtle.verify(
+        { name: "Ed25519" },
+        keyPair.publicKey,
+        fromBase64Url(signature),
+        new TextEncoder().encode(`${header}.${payload}`),
+      );
+      if (!valid) return null;
+    } catch {
+      return null;
+    }
+    return typeof claims?.sub === "string" &&
+      typeof claims.exp === "number" &&
+      claims.exp * 1000 > now()
+      ? (claims as { sub: string; cnf?: { jkt?: string } })
+      : null;
   }
 
   /** An access token as the provider would issue it; override any claim. */
@@ -281,6 +307,9 @@ export async function createLocalIssuer(options: LocalIssuerOptions = {}) {
         return oauthError(400, "expired_token");
       const approved = devices.get(body.device_code!);
       if (!approved) return oauthError(400, "authorization_pending");
+      if (approved.clientId !== body.client_id) {
+        return oauthError(400, "invalid_grant");
+      }
       if (jkt === false) return oauthError(400, "invalid_dpop_proof");
       devices.delete(body.device_code!);
       return Response.json(await tokenSet(approved, false, jkt));
@@ -327,10 +356,7 @@ export async function createLocalIssuer(options: LocalIssuerOptions = {}) {
       const [, scheme = "", token = ""] =
         /^(\S+)\s+(\S+)$/.exec(request.headers.get("authorization") ?? "") ??
         [];
-      const payload = decodeSegment(token.split(".")[1] ?? "") as {
-        sub: string;
-        cnf?: { jkt?: string };
-      } | null;
+      const payload = await claimsOf(token);
       const bound = payload?.cnf?.jkt;
       if (
         !payload ||
