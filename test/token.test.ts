@@ -70,6 +70,8 @@ test("a 4xx ends the login only when it carries an OAuth error about the grant",
     "[]",
     JSON.stringify({ error: { code: 403 } }),
     JSON.stringify({ message: "forbidden" }),
+    JSON.stringify({ error: "Forbidden" }),
+    JSON.stringify({ error: "forbidden" }),
     JSON.stringify({ error: "invalid_dpop_proof" }),
   ]) {
     assert.equal(await answer(body), false, body);

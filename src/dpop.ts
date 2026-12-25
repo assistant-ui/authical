@@ -68,6 +68,7 @@ export async function dpopProof(
   method: string,
   url: string,
   accessToken?: string,
+  now: () => number = Date.now,
 ): Promise<string> {
   const target = new URL(url);
   const input = `${encodeSegment({
@@ -78,7 +79,7 @@ export async function dpopProof(
     jti: randomToken(16),
     htm: method.toUpperCase(),
     htu: `${target.origin}${target.pathname}`,
-    iat: Math.floor(Date.now() / 1000),
+    iat: Math.floor(now() / 1000),
     ...(accessToken === undefined
       ? {}
       : { ath: await sha256Base64Url(accessToken) }),
@@ -97,7 +98,11 @@ export async function dpopProof(
  * device login or a token request. A token response the provider did not
  * bind to the key rejects, so a login never quietly becomes a bearer one.
  */
-export function withDpop(fetchImpl: typeof fetch, key: DpopKey): typeof fetch {
+export function withDpop(
+  fetchImpl: typeof fetch,
+  key: DpopKey,
+  now: () => number = Date.now,
+): typeof fetch {
   return (async (target: RequestInfo | URL, init?: RequestInit) => {
     const request = target instanceof Request ? target : null;
     const url = request ? request.url : String(target);
@@ -107,7 +112,7 @@ export function withDpop(fetchImpl: typeof fetch, key: DpopKey): typeof fetch {
       headers.get("authorization") ?? "",
     )?.[1];
     if (accessToken) headers.set("authorization", `DPoP ${accessToken}`);
-    headers.set("dpop", await dpopProof(key, method, url, accessToken));
+    headers.set("dpop", await dpopProof(key, method, url, accessToken, now));
     const response = await fetchImpl(target, { ...init, headers });
     if (response.ok && new URL(url).pathname.endsWith("/oauth2/token")) {
       const body = (await response

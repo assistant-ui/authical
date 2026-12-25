@@ -64,7 +64,8 @@ await keeper.signOut();
 
 - `fresh` answers the stored login, refreshed and stored first when it is due. Refreshes take turns, so a refresh token is spent once however many callers find it due. A refusal removes the login and answers null; an outage answers the login as it is until its access token expires, and rejects after.
 - What a refresh brings back is applied only while the login it was made for is still stored, so it never undoes a sign-out or overwrites a new login. `save` and `signOut` do not wait for a refresh in flight.
-- `signOut` forgets the login before it revokes it, and rejects when the revocation fails.
+- `signOut` forgets the login before it revokes it, and rejects when the revocation fails. A refresh in flight at that moment revokes what it brings back, except when another process signed out and someone signed in again before it returned.
+- When the store fails to save a refresh, `fresh` rejects and the next call saves what it had brought back, as long as the process lives.
 - A store that several processes share needs `lock(name, action)`, which runs one `action` per `name` at a time across all of them and throws when it gives up waiting. The names are `refresh`, held for the requests of a refresh, and `write`, taken inside it for the store alone, so the two must be separate locks.
 - A call waits thirty seconds (`waitMs`) for a refresh another call in the process started, then starts its own, because on Cloudflare Workers the work of a cancelled request never finishes.
 - The stored value may carry fields of its own, which a refresh keeps. `login` may be a function of it, and a login for which `isUsable` answers false, as when its key is gone, is removed.
@@ -90,6 +91,7 @@ await fetch(url, {
 
 - Store `key.jwk` apart from the credentials and read it back with `dpopKeyFromJwk`, which answers null for anything that is not such a key. `key.jkt` is the thumbprint the tokens carry in `cnf.jkt`; store it with the credentials to tell whether the key is still theirs.
 - A proof is good for one request, so sign one for each.
+- A provider that asks for DPoP nonces (`use_dpop_nonce`) is not supported; Better Auth asks for none.
 - A token response the provider did not bind to the key rejects instead of leaving the app with a bearer token.
 
 ## Verifying access tokens
@@ -116,11 +118,11 @@ A token bound to a key (`cnf`) stands for its caller only with a proof from that
 const claims = await verifier.verifyRequest(request, { scopes: ["api:write"] });
 ```
 
-`verifyRequest` takes an unbound token as `Authorization: Bearer`, and a bound one only as `Authorization: DPoP` with a proof for this method and URL, signed within a minute and not seen before. Behind a proxy that rewrites the URL, pass the one the client called as `url`. Proofs are remembered in this process's memory; a server running as several instances shares a store through `dpopReplay`. `verifyUnproven` answers a bound token without its proof, for a gate in front of a handler that calls `verifyRequest`. `dpopProofKey` is the proof check on its own, for a token endpoint.
+`verifyRequest` takes an unbound token as `Authorization: Bearer`, and a bound one only as `Authorization: DPoP` with a proof for this method and URL, signed within a minute and not seen before. Behind a proxy that rewrites the URL, pass the one the client called as `url`. Proofs are remembered in this process's memory; a server running as several instances shares a store through `dpopReplay`. `verifyUnproven` answers a bound token without its proof, for a gate in front of a handler that calls `verifyRequest`. `dpopProofKey` is the proof check on its own, for a token endpoint. Anyone can send such an endpoint valid proofs, and the store in memory refuses new ones when it is full, so limit the rate of requests in front of it. A `dpopReplay` store that throws makes `verifyRequest` reject.
 
 ## The token client
 
-The root entry holds what both flows are built on, for a client that runs another grant: `requestToken` posts a grant to the token endpoint (with `client_secret` when the client has one), `refreshTokens` spends a refresh token with the same one retry after a refusal, `fetchUserInfo` reads the profile, `tokensFromResponse` turns a token response into a token set, and `providerFetch` is the request every one of them makes, bounded by a timeout of ten seconds unless `timeoutMs` says otherwise. It never follows a redirect, which would carry the credentials along, so `issuer` has to be the origin that serves the provider. `ProviderError`, `OAuthTokenError` and `isAccessDenied` are the same classes and function every entry exports.
+The root entry holds what both flows are built on, for a client that runs another grant: `requestToken` posts a grant to the token endpoint (with `client_secret` when the client has one), `refreshTokens` spends a refresh token with the same one retry after a refusal, `fetchUserInfo` reads the profile, `tokensFromResponse` turns a token response into a token set, and `providerFetch` is the request every one of them makes, bounded by a timeout of ten seconds unless `timeoutMs` says otherwise. It never follows a redirect, which would carry the credentials along, so `issuer` has to be the origin that serves the provider. `ProviderError`, `OAuthTokenError` and `isAccessDenied` are the same classes and function `authical/device` exports, and every entry throws those classes.
 
 ## Testing
 

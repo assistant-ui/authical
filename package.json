@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/okisdev/authical.git"
+    "url": "git+https://github.com/assistant-ui/authical.git"
   },
   "type": "module",
   "sideEffects": false,

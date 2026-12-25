@@ -52,7 +52,13 @@ export async function tokenErrorFrom(
       error?: unknown;
       error_description?: unknown;
     } | null;
-    if (typeof parsed?.error === "string") code = parsed.error;
+    // Every OAuth error code is snake case; `"Forbidden"` is a firewall's.
+    if (
+      typeof parsed?.error === "string" &&
+      /^[a-z0-9]+(_[a-z0-9]+)+$/.test(parsed.error)
+    ) {
+      code = parsed.error;
+    }
     if (typeof parsed?.error_description === "string") {
       description = parsed.error_description;
     }
@@ -134,12 +140,7 @@ export async function fetchUserInfo(
   const response = await providerFetch(options, "/api/auth/oauth2/userinfo", {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  if (!response.ok) {
-    throw new ProviderError(
-      `Failed to load user info: ${response.status}`,
-      response.status,
-    );
-  }
+  if (!response.ok) throw await tokenErrorFrom(response);
   const data = await readObject<{
     sub: string;
     email?: string;

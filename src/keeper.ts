@@ -62,11 +62,19 @@ export function createLoginKeeper<
     typeof config.login === "function" ? config.login(stored) : config.login;
   const isUsable = (stored: T) => config.isUsable?.(stored) ?? true;
 
-  /** Runs `action` while `held` is still what is stored; says what is there otherwise. */
-  function whileStored(
+  /**
+   * What the last refresh brought back until the store has it, so that a
+   * failed write does not lose the one refresh token that still works.
+   */
+  let unsaved: { spent: string; refreshed: DeviceCredentials } | null = null;
+  /** Refresh tokens signed out here, whose refresh may still be in flight. */
+  const signedOut = new Set<string>();
+
+  /** `action`'s answer when `held` is still what is stored, else what became of it. */
+  function whileStored<R>(
     held: T,
-    action: (stored: T) => Promise<void>,
-  ): Promise<"done" | "replaced" | "gone"> {
+    action: (stored: T) => Promise<R>,
+  ): Promise<{ value: R } | "replaced" | "gone"> {
     return lockWrite(async () => {
       const stored = await store.read();
       if (!stored) return "gone";
@@ -77,8 +85,7 @@ export function createLoginKeeper<
       ) {
         return "replaced";
       }
-      await action(stored);
-      return "done";
+      return { value: await action(stored) };
     });
   }
 
@@ -89,26 +96,53 @@ export function createLoginKeeper<
     return outcome === "replaced" ? outcome : { login: null };
   }
 
+  /** `held` as it is stored now, while its access token lasts; `reject` after. */
+  async function serve(held: T, reject: () => never): Promise<Settled> {
+    const outcome = await whileStored(held, async (stored) => stored);
+    if (outcome === "replaced") return outcome;
+    if (outcome === "gone") return { login: null };
+    if (held.tokens.accessTokenExpiresAt <= now()) reject();
+    return { login: outcome.value };
+  }
+
   async function settle(): Promise<Settled> {
     const held = await store.read();
     if (!held) return { login: null };
     if (!isUsable(held)) return end(held);
     const login = loginFor(held);
     if (login.isFresh(held)) return { login: held };
-    let next: T;
+    const spent = held.tokens.refreshToken;
+    if (!spent) {
+      return held.tokens.accessTokenExpiresAt > now()
+        ? { login: held }
+        : end(held);
+    }
+    const kept = unsaved?.spent === spent ? unsaved.refreshed : null;
+    let refreshed: DeviceCredentials;
     try {
-      next = { ...held, ...(await login.refresh(held)) };
+      refreshed = kept ?? (await login.refresh(held));
     } catch (error) {
       if (isAccessDenied(error)) return end(held);
-      if (held.tokens.accessTokenExpiresAt > now()) return { login: held };
-      throw error;
+      return serve(held, () => {
+        throw error;
+      });
     }
-    const outcome = await whileStored(held, () => store.write(next));
-    if (outcome === "replaced") return outcome;
-    if (outcome === "done") return { login: next };
-    // Signed out meanwhile, which revoked only the token this refresh spent.
-    await login.revoke(next).catch(() => {});
-    return { login: null };
+    unsaved = { spent, refreshed };
+    const outcome = await whileStored(held, async (stored) => {
+      const { user, tokens } = refreshed;
+      const next = { ...stored, user, tokens };
+      await store.write(next);
+      return next;
+    });
+    unsaved = null;
+    // A sign-out meanwhile revoked only the token this refresh spent.
+    if (outcome === "gone" || signedOut.delete(spent)) {
+      await login.revoke(refreshed).catch(() => {});
+    }
+    if (outcome === "gone") return { login: null };
+    // What an earlier refresh brought back can be due again by now.
+    if (outcome === "replaced" || kept) return "replaced";
+    return { login: outcome.value };
   }
 
   return {
@@ -121,7 +155,8 @@ export function createLoginKeeper<
      * The stored login with an access token that has time left, refreshed and
      * stored first when it is due, or null when signed out. A refusal
      * (`isAccessDenied`) removes the login and answers null. An outage answers
-     * the login as it is until its access token expires, and rejects after.
+     * the login as it is until its access token expires, and rejects after. A
+     * failed write rejects, and the next call writes what it had brought back.
      */
     async fresh(): Promise<T | null> {
       for (;;) {
@@ -145,7 +180,11 @@ export function createLoginKeeper<
         if (current) await store.remove();
         return current;
       });
-      if (stored) await loginFor(stored).revoke(stored);
+      if (!stored) return;
+      const { refreshToken } = stored.tokens;
+      if (refreshToken) signedOut.add(refreshToken);
+      const live = unsaved?.spent === refreshToken ? unsaved?.refreshed : null;
+      await loginFor(stored).revoke(live ?? stored);
     },
   };
 }

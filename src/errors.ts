@@ -18,7 +18,7 @@ export class OAuthTokenError extends ProviderError {
 
   constructor(status: number, code: string, description: string) {
     super(
-      `Token request failed: ${status} ${code} ${description}`.trimEnd(),
+      `The provider refused the request: ${status} ${code} ${description}`.trimEnd(),
       status,
     );
     this.name = "OAuthTokenError";

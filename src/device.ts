@@ -1,4 +1,4 @@
-import { OAuthTokenError } from "./errors.ts";
+import { OAuthTokenError, ProviderError } from "./errors.ts";
 import { createSingleFlight } from "./flight.ts";
 import {
   apiBase,
@@ -57,6 +57,7 @@ export type DeviceAuthorization = {
   deviceCode: string;
   userCode: string;
   verificationUri: string;
+  /** The page with the code filled in, or `verificationUri` when the provider has none. */
   verificationUriComplete: string;
   expiresAt: number;
   intervalMs: number;
@@ -142,15 +143,22 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
       device_code: string;
       user_code: string;
       verification_uri: string;
-      verification_uri_complete: string;
+      verification_uri_complete?: string;
       expires_in: number;
       interval?: number;
     }>(response, ["device_code", "user_code", "verification_uri"]);
+    if (!Number.isFinite(data.expires_in)) {
+      throw new ProviderError(
+        `The provider answered ${response.status} without expires_in`,
+        response.status,
+      );
+    }
     return {
       deviceCode: data.device_code,
       userCode: data.user_code,
       verificationUri: data.verification_uri,
-      verificationUriComplete: data.verification_uri_complete,
+      verificationUriComplete:
+        data.verification_uri_complete ?? data.verification_uri,
       expiresAt: now() + data.expires_in * 1000,
       intervalMs: (data.interval ?? 5) * 1000,
       resource: audience,

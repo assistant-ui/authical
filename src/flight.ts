@@ -38,12 +38,20 @@ export function createSingleFlight<T>(waitMs: number) {
   };
 }
 
-/** Runs actions one after another, waiting at most `waitMs` for the one before. */
+/**
+ * Runs actions one at a time, in order. An action that has run for `waitMs`
+ * while another waits counts as abandoned, and the next one runs.
+ */
 export function createQueue(waitMs: number) {
-  let last: Promise<unknown> = Promise.resolve();
-  return <R>(action: () => Promise<R>): Promise<R> => {
-    const run = within(last, waitMs).then(action);
-    last = run.catch(() => {});
+  let current: Promise<unknown> | null = null;
+  return async <R>(action: () => Promise<R>): Promise<R> => {
+    while (current) {
+      const holder = current;
+      await within(holder, waitMs);
+      if (current === holder) current = null;
+    }
+    const run = action();
+    current = run.catch(() => {});
     return run;
   };
 }

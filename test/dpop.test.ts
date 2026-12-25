@@ -281,3 +281,19 @@ test("withDpop rejects tokens the provider did not bind, which does not read as 
       !isAccessDenied(error),
   );
 });
+
+test("withDpop signs on the clock it is given", async () => {
+  const now = () => Date.now() + 3_600_000;
+  const issuer = await createLocalIssuer({ now });
+  const key = await generateDpopKey();
+  const login = createDeviceLogin({
+    issuer: issuer.issuer,
+    clientId: "cli",
+    now,
+    sleep: async () => {},
+    fetch: withDpop(issuer.fetch, key, now),
+  });
+  const authorization = await login.start();
+  issuer.approveDevice({ sub: "u" });
+  assert.equal((await login.wait(authorization)).user.id, "u");
+});

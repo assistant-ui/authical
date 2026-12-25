@@ -406,3 +406,17 @@ test("a refresh left behind by a cancelled request does not hold up the next for
   assert.equal(await third, await second);
   assert.equal(calls, 2);
 });
+
+test("a device code without its lifetime is refused, and the plain page stands in for the complete one", async () => {
+  const { login, responses } = createLogin();
+  const { expires_in: _, ...endless } = CODE_RESPONSE;
+  responses.push({ body: endless });
+  await assert.rejects(login.start(), /without expires_in/);
+
+  const { verification_uri_complete: __, ...plain } = CODE_RESPONSE;
+  responses.push({ body: plain });
+  assert.equal(
+    (await login.start()).verificationUriComplete,
+    CODE_RESPONSE.verification_uri,
+  );
+});

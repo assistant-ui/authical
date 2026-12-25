@@ -5,6 +5,7 @@ import {
   isAccessDenied,
   type DeviceCredentials,
 } from "../src/device.ts";
+import { createQueue } from "../src/flight.ts";
 import { createLoginKeeper, type LoginStore } from "../src/keeper.ts";
 import { createLocalIssuer } from "../src/testing.ts";
 
@@ -188,17 +189,116 @@ test("a login saved during a refresh is the one answered, whether the refresh su
   }
 });
 
-test("a failed write rejects and does not hold up the next call", async () => {
-  const { issuer, keeper, signIn, due, state, stored } = await setup();
-  const login = due(await signIn("u"));
+test("a failed write rejects, and the next call saves the refresh token it brought back", async () => {
+  const { issuer, keeper, signIn, due, state, stored, refreshes } = await setup();
   const one = keeper();
-  await one.save(login);
+  await one.save(due(await signIn("u")));
   state.failWrites = true;
   await assert.rejects(one.fresh(), /disk full/);
+  await assert.rejects(one.fresh(), /disk full/);
   state.failWrites = false;
-  issuer.failNextTokenRequest(503, "temporarily_unavailable");
-  await assert.rejects(one.fresh(), /503/);
-  assert.deepEqual(stored(), login);
+  const saved = await one.fresh();
+  assert.equal(refreshes(), 1);
+  assert.deepEqual(stored(), saved);
+  assert.equal(issuer.isRevoked(saved!.tokens.refreshToken!), false);
+
+  await one.save(due(saved!));
+  state.failWrites = true;
+  await assert.rejects(one.fresh(), /disk full/);
+  await one.signOut();
+  assert.equal(issuer.requests.at(-1)!.path, "/api/auth/oauth2/revoke");
+  assert.equal(issuer.isRevoked(issuer.requests.at(-1)!.body.token!), true);
+  assert.notEqual(issuer.requests.at(-1)!.body.token, saved!.tokens.refreshToken);
+});
+
+test("an outage never answers a login signed out or replaced meanwhile", async () => {
+  for (const [replace, lasts] of [[false, true], [true, true], [false, false], [true, false]]) {
+    const { issuer, keeper, signIn, due, stored } = await setup();
+    await keeper().save(due(await signIn("one"), lasts ? Date.now() + 60_000 : 1));
+    const replacement = await signIn("two");
+    const network = held(issuer.fetch);
+    issuer.failNextTokenRequest(503, "temporarily_unavailable");
+    const refreshing = keeper(network.fetch).fresh();
+    await network.pending;
+    if (replace) await keeper().save(replacement);
+    else await keeper().signOut();
+    network.release();
+    assert.equal((await refreshing)?.user.id ?? null, replace ? "two" : null);
+    assert.deepEqual(stored(), replace ? replacement : null);
+  }
+});
+
+test("a refresh keeps a field saved while it was in flight", async () => {
+  const { issuer, keeper, signIn, due, stored } = await setup();
+  const login = { ...due(await signIn("u")), label: "old" };
+  await keeper().save(login);
+  const network = held(issuer.fetch);
+  const refreshing = keeper(network.fetch).fresh();
+  await network.pending;
+  await keeper().save({ ...login, label: "new" });
+  network.release();
+  assert.equal((await refreshing)?.label, "new");
+  assert.equal(stored()?.label, "new");
+});
+
+test("a sign-out and a new sign-in during a refresh leave no token of the old login alive", async () => {
+  const { issuer, keeper, signIn, due, stored } = await setup();
+  await keeper().save(due(await signIn("one")));
+  const replacement = await signIn("two");
+  const network = held(issuer.fetch);
+  let rotated: string | undefined;
+  const one = keeper(async (input, init) => {
+    const response = await network.fetch(input, init);
+    const body = await response.clone().json().catch(() => null);
+    rotated ??= body?.refresh_token;
+    return response;
+  });
+  const refreshing = one.fresh();
+  await network.pending;
+  await one.signOut();
+  await one.save(replacement);
+  network.release();
+  assert.equal((await refreshing)?.user.id, "two");
+  assert.equal(issuer.isRevoked(rotated!), true);
+  assert.equal(issuer.isRevoked(stored()!.tokens.refreshToken!), false);
+});
+
+test("a login without a refresh token lasts as long as its access token", async () => {
+  const { issuer, keeper, signIn, stored } = await setup();
+  const login = await signIn("u");
+  const without = (accessTokenExpiresAt: number): Stored => ({
+    ...login,
+    tokens: { ...login.tokens, refreshToken: null, accessTokenExpiresAt },
+  });
+  const sent = issuer.requests.length;
+  await keeper().save(without(Date.now() + 60_000));
+  assert.equal((await keeper().fresh())?.user.id, "u");
+  await keeper().save(without(1));
+  assert.equal(await keeper().fresh(), null);
+  assert.equal(stored(), null);
+  assert.equal(issuer.requests.length, sent);
+});
+
+test("the queue runs one action at a time, in order, past one that hangs", async () => {
+  const queue = createQueue(20);
+  const ran: number[] = [];
+  let running = 0;
+  let most = 0;
+  void queue(() => new Promise(() => {}));
+  await Promise.all(
+    [1, 2, 3, 4].map((n) =>
+      queue(async () => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        ran.push(n);
+        running -= 1;
+      }),
+    ),
+  );
+  assert.deepEqual(ran, [1, 2, 3, 4]);
+  assert.equal(most, 1);
+  await assert.rejects(queue(async () => assert.fail("no")), /no/);
+  assert.equal(await queue(async () => "next"), "next");
 });
 
 test("signing out forgets the login even when the revocation fails", async () => {
