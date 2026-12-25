@@ -41,7 +41,8 @@ type StoredRefresh = Grant & {
  * A Better Auth OAuth provider's stand-in for tests: a real Ed25519 key set,
  * RFC 9068 access tokens (`typ: at+jwt`), and a token endpoint that redeems
  * authorization codes (PKCE checked) and approved device codes, rotates
- * refresh tokens and refuses a rotated one. A token request with a DPoP proof
+ * refresh tokens, refuses a rotated one, and answers the revocation of a spent
+ * one as Better Auth does, by revoking all the person has with that client. A token request with a DPoP proof
  * gets tokens bound to its key: their refresh needs a proof from that key,
  * and userinfo needs `Authorization: DPoP` with one. Pass `issuer.fetch` as
  * the `fetch` of the code under test.
@@ -348,6 +349,13 @@ export async function createLocalIssuer(options: LocalIssuerOptions = {}) {
     }
     if (url.pathname === "/api/auth/oauth2/revoke") {
       const stored = refreshTokens.get(body.token ?? "");
+      if (stored?.revoked) {
+        for (const other of refreshTokens.values()) {
+          if (other.clientId === stored.clientId && other.sub === stored.sub) {
+            other.revoked = true;
+          }
+        }
+      }
       if (stored) stored.revoked = true;
       return new Response(null, { status: 200 });
     }

@@ -4,7 +4,7 @@
 
 ### added
 
-- `authical/keeper`: `createLoginKeeper({ store, login })` keeps one stored login alive for everything that shares it. `fresh` refreshes and stores it when due, one refresh at a time, `save` replaces it, and `signOut` forgets and revokes it. a refresh never undoes a sign-out or overwrites a login saved meanwhile, and an outage or a failed write keeps the login.
+- `authical/keeper`: `createLoginKeeper({ store, login })` keeps one stored login alive for everything that shares it. `fresh` refreshes and stores it when due, one refresh at a time, `save` replaces it, and `signOut` forgets and revokes it. a refresh never undoes a sign-out or overwrites a login saved meanwhile, a sign-out and the refresh it overtakes revoke one token once (Better Auth ends every login the person has with the client when a spent token is revoked), and an outage or a failed write keeps the login.
 - `authical/dpop`: `generateDpopKey`, `dpopKeyFromJwk`, `dpopProof` and `withDpop` bind a login's tokens to a P-256 key (RFC 9449). `withDpop` wraps the `fetch` of a device login or token request and rejects tokens the provider did not bind.
 - `createTokenVerifier` gains `verifyRequest`, which checks a request's bearer token or its DPoP token and proof, `verifyUnproven` for a gate that leaves the proof to a later check, and `dpopReplay` for a replay store shared between instances. `dpopProofKey` and `createMemoryReplayStore` are exported for a token endpoint.
 - `authical/testing`: `createLocalIssuer`, a provider for tests with real signatures, rotation and DPoP binding.

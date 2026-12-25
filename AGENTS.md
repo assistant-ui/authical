@@ -20,6 +20,7 @@ An OAuth client for apps that sign in through a Better Auth OAuth provider, publ
 - Never repeat a request without the `resource` the provider refused, because the token that comes back is for another audience.
 - Apply what a refresh brings back only while the login it was made for is still stored (`src/keeper.ts`), because it would otherwise undo a sign-out or overwrite a new login.
 - Answer a token that carries `cnf` only from `verifyRequest`, or from `verifyUnproven` by name, because a bound token taken without its proof is a bearer token.
+- Revoke through `revokeOnce` when a refresh may be spending the token (`src/keeper.ts`), because Better Auth ends all of a person's logins with the client when a spent token is revoked.
 - Keep the keeper's `refresh` and `write` locks apart, because signing out must not wait for the provider.
 - Keep the device login polling at the interval the provider asks for, adding five seconds on `slow_down`.
 - Make `createTokenVerifier` answer null for a token that fails any check and throw only for a key set it cannot read with nothing cached, because a bad token is the caller's 401 and an unreadable key set is the verifier's outage.

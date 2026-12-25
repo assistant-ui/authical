@@ -1,4 +1,4 @@
-async function within<T>(
+export async function within<T>(
   work: Promise<T>,
   ms: number,
 ): Promise<{ value: T } | null> {
@@ -35,23 +35,5 @@ export function createSingleFlight<T>(waitMs: number) {
       if (settled) return settled.value;
       if (pending.get(key) === current) pending.delete(key);
     }
-  };
-}
-
-/**
- * Runs actions one at a time, in order. An action that has run for `waitMs`
- * while another waits counts as abandoned, and the next one runs.
- */
-export function createQueue(waitMs: number) {
-  let current: Promise<unknown> | null = null;
-  return async <R>(action: () => Promise<R>): Promise<R> => {
-    while (current) {
-      const holder = current;
-      await within(holder, waitMs);
-      if (current === holder) current = null;
-    }
-    const run = action();
-    current = run.catch(() => {});
-    return run;
   };
 }
