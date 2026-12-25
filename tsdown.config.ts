@@ -4,7 +4,10 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     device: "src/device.ts",
+    keeper: "src/keeper.ts",
+    dpop: "src/dpop.ts",
     verify: "src/verify.ts",
+    testing: "src/testing.ts",
   },
   format: "esm",
   platform: "neutral",
