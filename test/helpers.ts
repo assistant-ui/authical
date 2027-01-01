@@ -3,11 +3,13 @@ export const TEST_NOW = 1_700_000_000_000;
 export type RecordedRequest = {
   url: string;
   body: Record<string, string>;
+  headers: Headers;
 };
 
 export type QueuedResponse = {
   body: unknown;
   status?: number;
+  headers?: Record<string, string>;
 };
 
 /** A provider that answers from a queue and records every request, on a clock the test moves. */
@@ -25,10 +27,11 @@ export function createProviderStub() {
     requests.push({
       url: input instanceof Request ? input.url : input.toString(),
       body: Object.fromEntries(form.entries()),
+      headers: new Headers(init?.headers),
     });
     return new Response(JSON.stringify(response.body), {
       status: response.status ?? 200,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...response.headers },
     });
   };
 

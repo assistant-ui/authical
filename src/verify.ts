@@ -40,7 +40,7 @@ export type TokenVerifierConfig = {
   issuer: string;
   /** The audience the token must name: the resource for an access token, the client id for an id token. */
   audience: string | string[];
-  /** How long a fetched key set is served before it is read again; ten minutes by default. */
+  /** How long a key set is served, from when the provider gave it, before it is read again; ten minutes by default. */
   keysMaxAgeMs?: number;
   /** How soon after a failed read, or a read for an unknown key id, the next such read may happen; thirty seconds by default. */
   keysRetryMs?: number;
@@ -55,6 +55,11 @@ export type TokenVerifierConfig = {
    */
   dpopReplay?: DpopReplayStore;
   requestTimeoutMs?: number;
+  /**
+   * May answer the key set from a cache, if the answer's `Age` says how many
+   * seconds ago the provider gave it. A request with `Cache-Control: no-cache`
+   * must reach the provider: it looks for a key the last set did not hold.
+   */
   fetch?: typeof fetch;
   now?: () => number;
 };
@@ -153,17 +158,27 @@ export function createTokenVerifier(config: TokenVerifierConfig) {
    * Reads the key set for this call alone. An in-flight read is never shared
    * between verifications: on Cloudflare Workers the read belongs to the
    * request that started it, and if that request is cancelled the read never
-   * settles, so every verification waiting on it would wait forever. What a
-   * read brings back is shared through `cached`.
+   * settles, and neither would any verification waiting on it.
+   *
+   * A cache's answer counts from when the provider gave it (`Age`), so a
+   * withdrawn key lives no longer for it. `current` asks past the cache.
    */
-  async function load(): Promise<KeySet> {
-    const response = await providerFetch(fetchOptions, "/api/auth/jwks");
+  async function load(current: boolean): Promise<KeySet> {
+    const startedAt = now();
+    const response = await providerFetch(
+      fetchOptions,
+      "/api/auth/jwks",
+      current ? { headers: { "cache-control": "no-cache" } } : {},
+    );
     if (!response.ok) {
       throw new ProviderError(
         `Failed to load the key set: ${response.status}`,
         response.status,
       );
     }
+    const age =
+      Math.max(0, Number(response.headers.get("age")) || 0) * 1000;
+    if (age >= keysMaxAgeMs && !current) return load(true);
     let keys: Map<string, CryptoKey>;
     try {
       keys = await importKeys(await response.json());
@@ -175,19 +190,21 @@ export function createTokenVerifier(config: TokenVerifierConfig) {
         response.status,
       );
     }
-    cached = { keys, loadedAt: now() };
+    const loadedAt = startedAt - age;
+    // A slower read of an older set never replaces a newer one.
+    if (!cached || loadedAt >= cached.loadedAt) cached = { keys, loadedAt };
     return cached;
   }
 
   let failure: { error: unknown; at: number } | null = null;
 
-  async function reload(): Promise<KeySet> {
+  async function reload(current = false): Promise<KeySet> {
     if (failure && now() - failure.at < keysRetryMs) {
       if (cached) return cached;
       throw failure.error;
     }
     try {
-      return await load();
+      return await load(current);
     } catch (error) {
       failure = { error, at: now() };
       if (cached) return cached;
@@ -204,7 +221,7 @@ export function createTokenVerifier(config: TokenVerifierConfig) {
         : await reload();
     if (kid !== null && !set.keys.has(kid) && now() - missedAt >= keysRetryMs) {
       missedAt = now();
-      set = await reload();
+      set = await reload(true);
     }
     if (kid === null) return [...set.keys.values()];
     const key = set.keys.get(kid);

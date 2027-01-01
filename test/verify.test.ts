@@ -376,3 +376,99 @@ test("a key set that answers 200 without keys is a read failure, and a bad entry
   });
   assert.equal((await verifier.verify(token))?.sub, "user_1");
 });
+
+test("a key set from a cache counts from when the provider gave it", async () => {
+  const { key, verifier, requests, responses, setNow } = await setup();
+  responses[0]!.headers = { age: "400" };
+  const token = await sign(
+    key.privateKey,
+    { alg: "EdDSA", kid: "k1" },
+    claims(),
+  );
+
+  assert.equal((await verifier.verify(token))?.sub, "user_1");
+  setNow(TEST_NOW + 199_000);
+  assert.equal((await verifier.verify(token))?.sub, "user_1");
+  assert.equal(requests.length, 1);
+
+  // Ten minutes after the provider gave it, and the key was withdrawn since.
+  setNow(TEST_NOW + 200_000);
+  responses.push({ body: { keys: [] } }, { body: { keys: [] } });
+  assert.equal(await verifier.verify(token), null);
+});
+
+test("a cached key set past its age is not used: the provider is asked", async () => {
+  const { key, verifier, requests, responses } = await setup();
+  responses[0]!.headers = { age: "600" };
+  const other = await keyPair("k2");
+  responses.push({ body: { keys: [other.jwk] } }, { body: { keys: [] } });
+  const token = await sign(
+    key.privateKey,
+    { alg: "EdDSA", kid: "k1" },
+    claims(),
+  );
+
+  assert.equal(await verifier.verify(token), null);
+  assert.equal(requests[1]?.headers.get("cache-control"), "no-cache");
+});
+
+test("an unknown key id asks past a cache, at most once per keysRetryMs", async () => {
+  const { key, verifier, requests, responses } = await setup();
+  responses[0]!.headers = { age: "400" };
+  const rotated = await keyPair("k2");
+  responses.push({ body: { keys: [key.jwk, rotated.jwk] } });
+  const token = await sign(
+    rotated.privateKey,
+    { alg: "EdDSA", kid: "k2" },
+    claims(),
+  );
+
+  assert.equal((await verifier.verify(token))?.sub, "user_1");
+  assert.equal(requests[0]?.headers.get("cache-control"), null);
+  assert.equal(requests[1]?.headers.get("cache-control"), "no-cache");
+
+  const made = await sign(
+    rotated.privateKey,
+    { alg: "EdDSA", kid: "made-up" },
+    claims(),
+  );
+  for (let index = 0; index < 5; index++) {
+    assert.equal(await verifier.verify(made), null);
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("a slow read of an older key set does not replace a newer one", async () => {
+  const old = await keyPair("k1");
+  const current = await keyPair("k2");
+  const answers: ((response: Response) => void)[] = [];
+  const verifier = createTokenVerifier({
+    issuer: "https://accounts.test",
+    audience: AUDIENCE,
+    fetch: () => new Promise<Response>((resolve) => answers.push(resolve)),
+    now: () => TEST_NOW,
+  });
+  const token = await sign(
+    old.privateKey,
+    { alg: "EdDSA", kid: "k1" },
+    claims(),
+  );
+  const fresh = await sign(
+    current.privateKey,
+    { alg: "EdDSA", kid: "k2" },
+    claims(),
+  );
+
+  const slow = verifier.verify(token);
+  const quick = verifier.verify(fresh);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answers[1]!(Response.json({ keys: [current.jwk] }));
+  assert.equal((await quick)?.sub, "user_1");
+  answers[0]!(
+    Response.json({ keys: [old.jwk] }, { headers: { age: "300" } }),
+  );
+  // The newer set lacks k1: the miss asks once more, and the provider agrees.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answers[2]!(Response.json({ keys: [current.jwk] }));
+  assert.equal(await slow, null);
+});

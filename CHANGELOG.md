@@ -1,5 +1,15 @@
 # authical
 
+## 0.0.6
+
+### added
+
+- the `fetch` of `createTokenVerifier` may answer the key set from a cache: the answer's `Age` counts towards `keysMaxAgeMs`, so a withdrawn key never lives longer for it, and a read for an unknown key id carries `Cache-Control: no-cache`, which has to reach the provider.
+
+### fixed
+
+- a key set's age counts from before it was asked for, not from when the answer arrived, and a slow read of an older set no longer replaces a newer one.
+
 ## 0.0.5
 
 ### added

@@ -110,7 +110,7 @@ const claims = await verifier.verify(bearer, { scopes: ["api:write"] });
 if (!claims) return new Response(null, { status: 401 });
 ```
 
-A token that fails any check answers `null`. Only a key set that cannot be read, with nothing cached to fall back on, throws a `ProviderError`, because that is the verifier's outage rather than the caller's bad token. Keys are cached for ten minutes and read again when a token names a key id the cache does not hold, at most once every thirty seconds, which is how a key rotation shows up. A failed read is held for the same thirty seconds, so an outage adds one bounded request per interval instead of one per token. Pass `type: "at+jwt"` to accept only RFC 9068 access tokens, which an id token never is.
+A token that fails any check answers `null`. Only a key set that cannot be read, with nothing cached to fall back on, throws a `ProviderError`, because that is the verifier's outage rather than the caller's bad token. Keys are cached for ten minutes from when the provider gave them (a `fetch` that answers from a cache says so with `Age`, and lets a request with `Cache-Control: no-cache` through) and read again when a token names a key id the cache does not hold, at most once every thirty seconds, which is how a key rotation shows up. A failed read is held for the same thirty seconds, so an outage adds one bounded request per interval instead of one per token. Pass `type: "at+jwt"` to accept only RFC 9068 access tokens, which an id token never is.
 
 A token bound to a key (`cnf`) stands for its caller only with a proof from that key, so `verify`, which sees the token alone, answers null for it. An API that accepts DPoP passes the request instead:
 

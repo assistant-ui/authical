@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
-const ENTRY_BUDGET_BYTES = 16_000;
+const ENTRY_BUDGET_BYTES = 17_000;
 
 const built = {
   skip: existsSync(new URL("../dist/index.js", import.meta.url))
