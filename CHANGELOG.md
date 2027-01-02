@@ -1,5 +1,11 @@
 # authical
 
+## 0.0.7
+
+### changed
+
+- a refused refresh is tried again after 300 ms and once more a second after that, instead of once after a second. a keeper's `waitMs` is 32.3 seconds by default, to stay longer than a refresh takes. `REFRESH_REFUSAL_RETRY_MS` is now the list `REFRESH_REFUSAL_RETRIES_MS`.
+
 ## 0.0.6
 
 ### added

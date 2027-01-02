@@ -4,7 +4,11 @@ import {
   ProviderError,
   UNKNOWN_ERROR,
 } from "./errors.ts";
-import { providerFetch, type ProviderFetchOptions } from "./provider.ts";
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  providerFetch,
+  type ProviderFetchOptions,
+} from "./provider.ts";
 import type { TokenResponse, TokenSet, User } from "./types.ts";
 
 export type TokenClientOptions = ProviderFetchOptions & {
@@ -102,16 +106,25 @@ export async function requestToken(
 }
 
 /**
- * How long a refused refresh waits before its one retry. Better Auth marks a
- * refresh token rotated before it stores the answer it replays inside its
- * reuse window, so a refresh racing one in flight is refused until then.
+ * How long a refused refresh waits before each try it makes again. Better
+ * Auth marks a refresh token rotated before it stores the answer it replays
+ * inside its reuse window, so a refresh racing one in flight is refused until
+ * then.
  */
-export const REFRESH_REFUSAL_RETRY_MS = 1000;
+export const REFRESH_REFUSAL_RETRIES_MS: readonly number[] = [300, 1000];
+
+/** A little longer than `refreshTokens` takes at most: every try and the pauses between them. */
+export const refreshBoundMs = (
+  requestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): number =>
+  (REFRESH_REFUSAL_RETRIES_MS.length + 1) * requestTimeoutMs +
+  REFRESH_REFUSAL_RETRIES_MS.reduce((sum, ms) => sum + ms, 0) +
+  1000;
 
 /**
- * Spends a refresh token, trying once more after a refusal (see
- * `REFRESH_REFUSAL_RETRY_MS`). A second refusal rejects, and is the end of
- * the login; an outage rejects at once, with no retry.
+ * Spends a refresh token, trying again after a refusal (see
+ * `REFRESH_REFUSAL_RETRIES_MS`). The last refusal rejects, and is the end of
+ * the login; an outage rejects at once.
  */
 export async function refreshTokens(
   options: TokenClientOptions,
@@ -124,12 +137,14 @@ export async function refreshTokens(
       grant_type: "refresh_token",
       refresh_token: refreshToken,
     });
-  try {
-    return await grant();
-  } catch (error) {
-    if (!isAccessDenied(error)) throw error;
+  for (const ms of REFRESH_REFUSAL_RETRIES_MS) {
+    try {
+      return await grant();
+    } catch (error) {
+      if (!isAccessDenied(error)) throw error;
+    }
+    await sleep(ms);
   }
-  await sleep(REFRESH_REFUSAL_RETRY_MS);
   return grant();
 }
 

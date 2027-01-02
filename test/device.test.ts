@@ -289,7 +289,7 @@ test("a refused refresh reads as access denied and an outage does not", async ()
     status: 400,
     body: { error: "invalid_grant", error_description: "session not found" },
   };
-  responses.push(refused, refused);
+  responses.push(refused, refused, refused);
   responses.push({ status: 503, body: {} });
 
   await assert.rejects(login.refresh(credentials()), (error: unknown) =>
@@ -401,7 +401,7 @@ test("a refresh left behind by a cancelled request does not hold up the next for
   void login.refresh(credentials());
   const second = login.refresh(credentials());
   const third = login.refresh(credentials());
-  t.mock.timers.tick(22_000);
+  t.mock.timers.tick(33_000);
   assert.equal((await second).tokens.accessToken, "at_1");
   assert.equal(await third, await second);
   assert.equal(calls, 2);

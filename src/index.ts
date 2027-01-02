@@ -7,7 +7,7 @@ export {
 } from "./provider.ts";
 export {
   fetchUserInfo,
-  REFRESH_REFUSAL_RETRY_MS,
+  REFRESH_REFUSAL_RETRIES_MS,
   refreshTokens,
   requestToken,
   tokensFromResponse,

@@ -2,8 +2,7 @@ import type { DeviceCredentials, DeviceLogin } from "./device.ts";
 import { isAccessDenied } from "./errors.ts";
 import { createSingleFlight, within } from "./flight.ts";
 import { createQueue } from "./queue.ts";
-
-const DEFAULT_WAIT_MS = 30 * 1000;
+import { refreshBoundMs } from "./token.ts";
 
 /**
  * Where an app keeps one login: a file, a keychain, a secrets API. `T` may
@@ -19,8 +18,8 @@ export type LoginStore<T extends DeviceCredentials = DeviceCredentials> = {
   /**
    * Runs `action` while no other holder of the same `name` runs, across
    * every process that shares the store, and throws when it gives up waiting.
-   * `refresh` is held for a refresh's requests (two, and a second between
-   * them), and `write` is taken inside it for reads and writes of the store
+   * `refresh` is held for a refresh's requests and the pauses between
+   * them, and `write` is taken inside it for reads and writes of the store
    * alone. Omit it for a store only this process uses.
    */
   lock?<R>(name: "refresh" | "write", action: () => Promise<R>): Promise<R>;
@@ -34,7 +33,7 @@ export type LoginKeeperConfig<T extends DeviceCredentials> = {
   isUsable?: (stored: T) => boolean;
   /**
    * How long a call waits for work another call in this process started
-   * before it starts its own; thirty seconds by default, longer than a
+   * before it starts its own; 32.3 seconds by default, longer than a
    * refresh takes unless the device login's `requestTimeoutMs` is raised.
    */
   waitMs?: number;
@@ -66,7 +65,7 @@ export function createLoginKeeper<
 >(config: LoginKeeperConfig<T>) {
   const { store } = config;
   const now = config.now ?? Date.now;
-  const waitMs = config.waitMs ?? DEFAULT_WAIT_MS;
+  const waitMs = config.waitMs ?? refreshBoundMs();
   const shareRefresh = createSingleFlight<Settled>(waitMs);
   const queueWrite = createQueue(waitMs);
   const lockWrite = <R>(action: () => Promise<R>): Promise<R> =>

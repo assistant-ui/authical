@@ -139,7 +139,7 @@ test("a refusal removes the login; an outage keeps it and serves it until it exp
   await assert.rejects(keeper().fresh(), /invalid_target/);
   assert.ok(stored());
 
-  issuer.failNextTokenRequest(400, "invalid_grant", 2);
+  issuer.failNextTokenRequest(400, "invalid_grant", 3);
   assert.equal(await keeper().fresh(), null);
   assert.equal(stored(), null);
 });
@@ -179,7 +179,7 @@ test("a login saved during a refresh is the one answered, whether the refresh su
     await keeper().save(due(await signIn("one")));
     const replacement = await signIn("two");
     const network = held(issuer.fetch);
-    if (refused) issuer.failNextTokenRequest(400, "invalid_grant", 2);
+    if (refused) issuer.failNextTokenRequest(400, "invalid_grant", 3);
     const refreshing = keeper(network.fetch).fresh();
     await network.pending;
     await keeper().save(replacement);
@@ -290,7 +290,7 @@ test("a sign-out and the refresh it overtakes revoke once, so the person's other
       },
     });
     if (phase === "outage") issuer.failNextTokenRequest(503, "temporarily_unavailable");
-    if (phase === "refusal") issuer.failNextTokenRequest(400, "invalid_grant", 2);
+    if (phase === "refusal") issuer.failNextTokenRequest(400, "invalid_grant", 3);
     const refreshing = one.fresh().catch(() => "failed");
     await (phase === "write" ? writing : network).pending;
     const signingOut = one.signOut();

@@ -2,14 +2,13 @@ import { OAuthTokenError, ProviderError } from "./errors.ts";
 import { createSingleFlight } from "./flight.ts";
 import {
   apiBase,
-  DEFAULT_REQUEST_TIMEOUT_MS,
   providerFetch,
   type ProviderFetchOptions,
 } from "./provider.ts";
 import {
   fetchUserInfo,
   readObject,
-  REFRESH_REFUSAL_RETRY_MS,
+  refreshBoundMs,
   refreshTokens,
   requestToken,
   tokenErrorFrom,
@@ -118,11 +117,8 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
     clientId: config.clientId,
     audience: resource,
   });
-  // A little longer than a refresh takes at most: two requests and the pause between them.
   const shareRefresh = createSingleFlight<DeviceCredentials>(
-    2 * (config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS) +
-      REFRESH_REFUSAL_RETRY_MS +
-      1000,
+    refreshBoundMs(config.requestTimeoutMs),
   );
 
   async function requestCode(): Promise<DeviceAuthorization> {
@@ -235,8 +231,8 @@ export function createDeviceLogin(config: DeviceLoginConfig) {
      * Spends the refresh token for a new token set. A provider that rotates
      * refresh tokens, as Better Auth does, hands back a new one on every use,
      * so the credentials this resolves with replace the ones passed in. Calls
-     * for one refresh token share one request, and a refusal is tried once
-     * more (`refreshTokens`), because another process may be rotating the same
+     * for one refresh token share one request, and a refusal is tried
+     * again (`refreshTokens`), because another process may be rotating the same
      * token. A rejection that `isAccessDenied` accepts means the login is
      * over; anything else says nothing about it.
      */

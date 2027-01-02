@@ -4,7 +4,7 @@ import {
   isAccessDenied,
   OAuthTokenError,
   ProviderError,
-  REFRESH_REFUSAL_RETRY_MS,
+  REFRESH_REFUSAL_RETRIES_MS,
   refreshTokens,
   requestToken,
 } from "../src/index.ts";
@@ -104,7 +104,7 @@ test("a token request past its deadline fails without asking", async () => {
   assert.equal(stub.requests.length, 0);
 });
 
-test("refreshTokens tries once more after a refusal, and only a refusal", async () => {
+test("refreshTokens tries again after a refusal, and only a refusal", async () => {
   const { fetch, responses, requests } = createProviderStub();
   const options = {
     issuer: "https://accounts.test",
@@ -126,19 +126,30 @@ test("refreshTokens tries once more after a refusal, and only a refusal", async 
     (await refreshTokens(options, "rt_0", sleep)).access_token,
     "at_1",
   );
-  assert.deepEqual(pauses, [REFRESH_REFUSAL_RETRY_MS]);
+  assert.deepEqual(pauses, [300]);
   assert.equal(requests.length, 2);
 
-  responses.push(refused, refused);
+  pauses.length = 0;
+  responses.push(refused, refused, { body: { access_token: "at_2" } });
+  assert.equal(
+    (await refreshTokens(options, "rt_0", sleep)).access_token,
+    "at_2",
+  );
+  assert.deepEqual(pauses, [300, 1000]);
+  assert.equal(requests.length, 5);
+
+  pauses.length = 0;
+  responses.push(refused, refused, refused);
   await assert.rejects(refreshTokens(options, "rt_0", sleep), /invalid_grant/);
-  assert.equal(requests.length, 4);
+  assert.deepEqual(pauses, [...REFRESH_REFUSAL_RETRIES_MS]);
+  assert.equal(requests.length, 8);
 
   responses.push(
     { status: 429, body: { error: "slow_down" } },
     { body: { access_token: "at_2" } },
   );
   await assert.rejects(refreshTokens(options, "rt_0", sleep), /slow_down/);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 9);
 });
 
 test("a redirect is refused before the credentials reach another host, and keeps the login", async () => {
